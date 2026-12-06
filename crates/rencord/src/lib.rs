@@ -280,6 +280,22 @@ impl Rencord {
         }
     }
 
+    pub fn set_enabled_by_id(&mut self, id: &str, enabled: bool) {
+        if let Some(idx) = self.entries.iter().position(|e| e.meta.id == id) {
+            self.set_enabled(idx, enabled);
+        }
+    }
+
+    pub fn set_setting_by_id(&mut self, id: &str, key: &str, value: SettingValue) {
+        if let Some(idx) = self.entries.iter().position(|e| e.meta.id == id) {
+            self.set_setting(idx, key, value);
+        }
+    }
+
+    pub fn entry_by_id(&self, id: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.meta.id == id)
+    }
+
     /// Run `f` for every enabled plugin, isolating panics: a crashing plugin
     /// is disabled instead of taking the client down.
     fn each(&mut self, mut f: impl FnMut(&mut dyn Plugin, &Cx) -> bool) -> bool {

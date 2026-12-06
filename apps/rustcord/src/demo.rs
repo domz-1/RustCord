@@ -1189,6 +1189,20 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }
                 em.emit(Event::RelationshipDone { user: who });
             }
+            Command::ReactBatch { channel, msg, emojis } => {
+                for raw in emojis {
+                    dispatch(
+                        &em,
+                        "MESSAGE_REACTION_ADD",
+                        json!({
+                            "channel_id": channel.to_string(),
+                            "message_id": msg.to_string(),
+                            "user_id": ME.to_string(),
+                            "emoji": { "id": null, "name": raw },
+                        }),
+                    );
+                }
+            }
             Command::Typing(_)
             | Command::Token(_)
             | Command::SubscribeGuild(_)

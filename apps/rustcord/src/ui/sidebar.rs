@@ -1445,6 +1445,30 @@ impl RustCord {
 
     fn guild_channels(&mut self, ui: &mut Ui, gid: Id, t: &Theme) {
         let mut rows = self.store.channel_rows(gid);
+        // HideMuted Rencord plugin: hide muted server channels, threads, and muted/emptied categories.
+        if self.rencord.enabled(rencord::plugins::discord_hacker::HIDE_MUTED_ID).is_some() {
+            rows.retain(|row| match row {
+                ChannelRow::Channel { id, .. } | ChannelRow::Thread { id, .. } => {
+                    !self.store.channel_muted(*id)
+                }
+                ChannelRow::Category { id, .. } => !self.store.muted_channels.contains(id),
+            });
+            // Drop any category header that now has no visible channels underneath it
+            let keep: Vec<bool> = (0..rows.len())
+                .map(|idx| match rows[idx] {
+                    ChannelRow::Category { .. } => {
+                        rows.get(idx + 1).is_some_and(|next| !matches!(next, ChannelRow::Category { .. }))
+                    }
+                    _ => true,
+                })
+                .collect();
+            let mut idx = 0usize;
+            rows.retain(|_| {
+                let k = keep[idx];
+                idx += 1;
+                k
+            });
+        }
         // The thread that's open shows under its channel too, joined or not
         // (a forum post you're reading, say).
         if let Some(th) = self.current_channel.and_then(|c| self.store.channels.get(&c)).filter(|c| channel_kind::is_thread(c.kind) && c.guild_id == Some(gid)) {
@@ -1830,7 +1854,11 @@ impl RustCord {
         let mut wave_dm: Option<Id> = None;
         let mut order = pinned.clone();
         order.extend(self.store.dm_list().into_iter().filter(|id| !pinned.contains(id)));
+        let hide_muted = self.rencord.enabled(rencord::plugins::discord_hacker::HIDE_MUTED_ID).is_some();
         for id in order {
+            if hide_muted && self.store.channel_muted(id) {
+                continue;
+            }
             let is_pinned = pinned.contains(&id);
             let Some(c) = self.store.channels.get(&id) else { continue };
             let name = self.store.label(c);

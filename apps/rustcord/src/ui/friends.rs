@@ -268,7 +268,8 @@ impl RustCord {
                 });
             });
 
-        if ui.available_width() >= ACTIVE_NOW_MIN {
+        let hide_activity = self.rencord.enabled(rencord::plugins::discord_hacker::HIDE_MEMBERS_ID).is_some();
+        if !hide_activity && ui.available_width() >= ACTIVE_NOW_MIN {
             SidePanel::right("active_now")
                 .exact_width(ACTIVE_NOW_W)
                 .resizable(false)

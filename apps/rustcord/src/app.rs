@@ -193,8 +193,12 @@ pub struct RustCord {
     pub hover_toolbar: std::cell::Cell<Option<(Id, egui::Rect)>>,
     /// Rencord's MessageSelect: the channel and its checked-off messages.
     pub picked_msgs: (Id, std::collections::BTreeSet<Id>),
+    /// Last message clicked while selecting (anchor for Shift+Click range select).
+    pub last_picked_msg: Option<Id>,
     /// MessageSelect is on and Ctrl + Shift is held: clicks pick messages.
     pub picking: bool,
+    /// Discord Hacker floating Liquid Glass corner dock & Word React popover state.
+    pub hacker_dock: crate::ui::hacker_dock::HackerDockState,
 
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
@@ -653,7 +657,9 @@ impl RustCord {
             revealed: HashSet::new(),
             hover_toolbar: std::cell::Cell::new(None),
             picked_msgs: Default::default(),
+            last_picked_msg: None,
             picking: false,
+            hacker_dock: Default::default(),
             settings_open: false,
             settings_tab: SettingsTab::Account,
             shortcuts_open: false,

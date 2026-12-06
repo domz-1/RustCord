@@ -57,6 +57,7 @@ pub mod spotify_player;
 pub mod app_directory;
 pub mod voice_notice;
 pub mod updates;
+pub mod hacker_dock;
 
 use crate::app::{RustCord, Screen};
 use crate::style::{color_for, icon, icon_font, Theme};
@@ -394,6 +395,8 @@ impl RustCord {
         }
 
         self.floating_user_panel(ctx, sidebar.response.rect.right());
+        self.hacker_dock_ui(ctx);
+        self.word_react_popover_ui(ctx);
         self.voice_menu_ui(ctx);
         self.soundboard_ui(ctx);
         self.pins_popout(ctx);
@@ -462,8 +465,9 @@ impl RustCord {
         let in_guild_text = self.current_guild.is_some()
             && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| channel_kind::is_text(c.kind));
         let group = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|c| c.kind == channel_kind::GROUP_DM));
+        let hide_members = self.rencord.enabled(rencord::plugins::discord_hacker::HIDE_MEMBERS_ID).is_some();
         let ctx = ui.ctx().clone();
-        if let Some(ch) = group.filter(|_| self.show_group_members) {
+        if let Some(ch) = group.filter(|_| self.show_group_members && !hide_members) {
             SidePanel::right("group_members")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -475,7 +479,7 @@ impl RustCord {
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                     self.group_member_list_ui(ui, ch)
                 });
-        } else if in_guild_text && self.show_members {
+        } else if in_guild_text && self.show_members && !hide_members {
             SidePanel::right("member_list")
                 .exact_width(MEMBERS)
                 .resizable(false)

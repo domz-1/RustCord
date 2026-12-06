@@ -965,6 +965,26 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.families.entry(FontFamily::Monospace).or_default().push(ARIAL_RTL.into());
         primary_pos += 1;
     }
+    // On Linux, load the user's desktop/system Arabic font (e.g. GNOME's
+    // `font-name` like "The Year of Handicrafts", falling back to fontconfig's
+    // `:lang=ar` match) right after gg-sans so Arabic uses the OS system font.
+    #[cfg(target_os = "linux")]
+    let linux_arabic_loaded = if let Some(path) = linux_system_arabic_font() {
+        if let Some(data) = font_file(&path) {
+            log::info!("fonts: using system Arabic font from {}", path.display());
+            fonts.font_data.insert(SYSTEM_ARABIC_RTL.into(), data.only(hebrew_or_arabic));
+            fonts.families.entry(FontFamily::Proportional).or_default().insert(primary_pos, SYSTEM_ARABIC_RTL.into());
+            fonts.families.entry(FontFamily::Monospace).or_default().push(SYSTEM_ARABIC_RTL.into());
+            primary_pos += 1;
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    #[cfg(target_os = "linux")]
+    let _ = linux_arabic_loaded;
     // Code blocks and `inline code` in gg sans mono, like Discord.
     if let Some((_, _, mono)) = EMBEDDED_GG_SANS {
         fonts.font_data.insert("gg-sans-mono".into(), FontData::from_static(mono));
@@ -1096,6 +1116,51 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// Arial, for Hebrew and Arabic only (see `install_fonts`).
 #[cfg(windows)]
 const ARIAL_RTL: &str = "arial-rtl";
+
+/// Desktop/system Arabic font on Linux (see `install_fonts`).
+#[cfg(target_os = "linux")]
+const SYSTEM_ARABIC_RTL: &str = "system-arabic-rtl";
+
+#[cfg(target_os = "linux")]
+fn linux_system_arabic_font() -> Option<std::path::PathBuf> {
+    let fc_match = |pattern: &str| -> Option<std::path::PathBuf> {
+        let out = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", pattern])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8(out.stdout).ok()?;
+        let p = std::path::PathBuf::from(s.trim());
+        p.is_file().then_some(p)
+    };
+
+    // Prefer the GNOME desktop interface font if it covers Arabic (e.g. "The Year of Handicrafts").
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "font-name"])
+        .output()
+    {
+        if out.status.success() {
+            if let Ok(raw) = String::from_utf8(out.stdout) {
+                let unquoted = raw.trim().trim_matches('\'').trim_matches('"').trim();
+                // Strip trailing size token like " 10" or " 11"
+                let family = unquoted
+                    .rsplit_once(' ')
+                    .filter(|(_, size)| size.parse::<f32>().is_ok())
+                    .map(|(name, _)| name.trim())
+                    .unwrap_or(unquoted);
+                if !family.is_empty() {
+                    if let Some(p) = fc_match(&format!("{family}:lang=ar")) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+
+    fc_match(":lang=ar")
+}
 
 /// Thai letters, vowels, tone marks and digits.
 fn thai(c: char) -> bool {

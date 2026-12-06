@@ -251,8 +251,31 @@ impl RustCord {
             .default_width(440.0)
             .frame(Frame::window(&ctx.style()).fill(t.bg_primary).inner_margin(16.0))
             .show(ctx, |ui| {
-                let what = if f.share.is_some() { "profile" } else { "message" };
-                ui.label(RichText::new(format!("Select where you want to share this {what}.")).color(t.text_muted));
+                let batch_count = f.msgs.len();
+                if f.share.is_none() && batch_count > 1 {
+                    Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(40, 145, 130, 56))
+                        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(134, 239, 172, 110)))
+                        .rounding(8.0)
+                        .inner_margin(Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!("Forwarding {batch_count} selected messages in order"))
+                                    .size(12.5)
+                                    .color(Color32::from_rgb(167, 243, 208)),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
+                let what = if f.share.is_some() {
+                    "profile"
+                } else if batch_count > 1 {
+                    "messages"
+                } else {
+                    "message"
+                };
+                ui.label(RichText::new(format!("Select where you want to share these {what}.")).color(t.text_muted));
                 ui.add_space(8.0);
                 ui.add(TextEdit::singleline(&mut f.search).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));
                 ui.add_space(8.0);

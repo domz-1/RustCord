@@ -5,6 +5,7 @@ mod always_trust;
 mod anonymise_file_names;
 mod better_nsfw_tag;
 mod clear_urls;
+pub mod discord_hacker;
 mod game_activity_toggle;
 mod member_count;
 mod message_logger;
@@ -25,6 +26,7 @@ pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
+pub use discord_hacker::{ArabicRtl, DiscordExporter, HideMembersSidebar, HideMuted, WordReact};
 pub use game_activity_toggle::GameActivityToggle;
 pub use member_count::MemberCount;
 pub use message_logger::MessageLogger;
@@ -67,5 +69,10 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(NoBlockedMessages),
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
+        Box::new(DiscordExporter),
+        Box::new(WordReact),
+        Box::new(HideMuted),
+        Box::new(HideMembersSidebar),
+        Box::new(ArabicRtl),
     ]
 }

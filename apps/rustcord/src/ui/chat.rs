@@ -85,8 +85,12 @@ pub enum UiAction {
     HideNewBar(Id),
     /// Open a thread (fetched first if RustCord doesn't know it yet).
     OpenThread(Id),
-    /// Rencord's MessageSelect: check a message off (or un-check it).
-    PickMessage { channel: Id, msg: Id },
+    /// Rencord's MessageSelect / DiscordExporter: check a message off (Shift+Click for range).
+    PickMessage { channel: Id, msg: Id, shift: bool },
+    /// 1-click Copy message as TOON directly from the hover toolbar.
+    QuickCopyToon { channel: Id, msg: Id },
+    /// Word React (`A+`) button on the message hover toolbar (Shift+Click fires immediately).
+    WordReact { channel: Id, msg: Id, pos: Pos2, instant: bool },
 }
 
 /// The message the chat should scroll to next frame (egui temp data per channel).
@@ -1149,56 +1153,70 @@ impl RustCord {
         close
     }
 
-    /// Rencord's MessageSelect, before the chat is drawn: whether Ctrl/Cmd + Shift
-    /// is picking messages, and Ctrl/Cmd + C / Esc on the picked ones.
+    /// Rencord's MessageSelect & DiscordExporter: Ctrl/Cmd + Shift picking,
+    /// hover checkbox selection, and Ctrl/Cmd + C (TOON) / Esc on picked messages.
     fn message_select_input(&mut self, ch: Id) {
-        let Some(plugin) = self.rencord.enabled(rencord::plugins::message_select::ID) else {
+        let exporter_on = self.rencord.enabled(rencord::plugins::discord_hacker::EXPORTER_ID).is_some();
+        let select_plugin = self.rencord.enabled(rencord::plugins::message_select::ID);
+        if !exporter_on && select_plugin.is_none() {
             self.picking = false;
             self.picked_msgs.1.clear();
+            self.last_picked_msg = None;
             return;
-        };
+        }
         if self.picked_msgs.0 != ch {
             self.picked_msgs = (ch, Default::default());
+            self.last_picked_msg = None;
         }
         self.picking = self.ctx.input(|i| i.modifiers.command && i.modifiers.shift && !i.modifiers.alt);
         if self.picked_msgs.1.is_empty() {
             return;
         }
-        // Taken out of the input, so a text selection or the message box
-        // doesn't copy over RustCord's.
+        // Yield to native text copy when the user is typing inside a text field (e.g. Word React popover)
+        let text_input_focused = self.ctx.wants_keyboard_input();
         let (copy, clear) = self.ctx.input_mut(|i| {
-            let before = i.events.len();
-            i.events.retain(|e| !matches!(e, egui::Event::Copy));
-            (i.events.len() != before, i.key_pressed(Key::Escape))
+            let copied = if text_input_focused {
+                false
+            } else {
+                let before = i.events.len();
+                i.events.retain(|e| !matches!(e, egui::Event::Copy));
+                i.events.len() != before
+            };
+            (copied, !text_input_focused && i.key_pressed(Key::Escape))
         });
         if copy {
-            let picked: Vec<(String, String)> = self
-                .store
-                .messages
-                .get(&ch)
-                .map(|cm| {
-                    cm.list
-                        .iter()
-                        .filter(|m| self.picked_msgs.1.contains(&m.id))
-                        .map(|m| {
-                            let mut text = if m.content.is_empty() { system_text(m, &self.author_name(m)).unwrap_or_default() } else { m.content.clone() };
-                            for a in &m.attachments {
-                                if !text.is_empty() {
-                                    text.push('\n');
+            if exporter_on {
+                self.copy_channel_export(ch, crate::ui::hacker_dock::ExportFormat::Toon);
+            } else if let Some(plugin) = select_plugin {
+                let picked: Vec<(String, String)> = self
+                    .store
+                    .messages
+                    .get(&ch)
+                    .map(|cm| {
+                        cm.list
+                            .iter()
+                            .filter(|m| self.picked_msgs.1.contains(&m.id))
+                            .map(|m| {
+                                let mut text = if m.content.is_empty() { system_text(m, &self.author_name(m)).unwrap_or_default() } else { m.content.clone() };
+                                for a in &m.attachments {
+                                    if !text.is_empty() {
+                                        text.push('\n');
+                                    }
+                                    text.push_str(&a.url);
                                 }
-                                text.push_str(&a.url);
-                            }
-                            (self.author_name(m), text)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let n = picked.len();
-            self.ctx.copy_text(rencord::plugins::message_select::format(&plugin.settings, picked.iter().map(|(a, t)| (a.as_str(), t.as_str()))));
-            self.toast(format!("Copied {n} message{}", if n == 1 { "" } else { "s" }), false);
+                                (self.author_name(m), text)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let n = picked.len();
+                self.ctx.copy_text(rencord::plugins::message_select::format(&plugin.settings, picked.iter().map(|(a, t)| (a.as_str(), t.as_str()))));
+                self.toast(format!("Copied {n} message{}", if n == 1 { "" } else { "s" }), false);
+            }
         }
-        if copy || clear {
+        if clear {
             self.picked_msgs.1.clear();
+            self.last_picked_msg = None;
         }
     }
 
@@ -1212,12 +1230,38 @@ impl RustCord {
                 self.revealed.insert((id, k));
             }
             UiAction::LoadOlder(ch) => self.load_older(ch),
-            UiAction::PickMessage { channel, msg } => {
+            UiAction::PickMessage { channel, msg, shift } => {
                 if self.picked_msgs.0 != channel {
                     self.picked_msgs = (channel, Default::default());
+                    self.last_picked_msg = None;
+                }
+                if shift {
+                    if let Some(anchor) = self.last_picked_msg.filter(|&a| a != msg) {
+                        if let Some(cm) = self.store.messages.get(&channel) {
+                            let ids: Vec<Id> = cm.list.iter().map(|m| m.id).collect();
+                            if let (Some(a), Some(b)) = (ids.iter().position(|&x| x == anchor), ids.iter().position(|&x| x == msg)) {
+                                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                                for &id in &ids[lo..=hi] {
+                                    self.picked_msgs.1.insert(id);
+                                }
+                                self.last_picked_msg = Some(msg);
+                                return;
+                            }
+                        }
+                    }
                 }
                 if !self.picked_msgs.1.remove(&msg) {
                     self.picked_msgs.1.insert(msg);
+                }
+                self.last_picked_msg = Some(msg);
+            }
+            UiAction::QuickCopyToon { channel, msg } => self.copy_single_message_toon(channel, msg),
+            UiAction::WordReact { channel, msg, pos, instant } => {
+                if instant {
+                    let word = self.current_react_word();
+                    self.trigger_word_react(channel, msg, &word);
+                } else {
+                    self.open_word_react_popover(channel, msg, pos);
                 }
             }
             UiAction::Relationship { user, add } => self.relationship(user, add, "DM Channel"),
@@ -2081,10 +2125,14 @@ impl RustCord {
             Reply,
             Forward,
             Edit,
+            CopyToon,
+            WordReact,
             More,
         }
         let t = &self.theme;
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        let exporter_on = self.rencord.enabled(rencord::plugins::discord_hacker::EXPORTER_ID).is_some();
+        let word_react_on = self.rencord.enabled(rencord::plugins::discord_hacker::WORD_REACT_ID).is_some();
         let mut tools = Vec::new();
         let quick = self.quick_reactions(3);
         if live {
@@ -2096,6 +2144,12 @@ impl RustCord {
             tools.push(Tool::Forward);
             if Some(m.author.id) == me && editable(m) {
                 tools.push(Tool::Edit);
+            }
+            if exporter_on {
+                tools.push(Tool::CopyToon);
+            }
+            if word_react_on && self.can_add_reactions(m.channel_id) {
+                tools.push(Tool::WordReact);
             }
         }
         tools.push(Tool::More);
@@ -2142,6 +2196,19 @@ impl RustCord {
                 Tool::Edit => {
                     glyph(icon::EDIT);
                     ("Edit", UiAction::StartEdit { channel: m.channel_id, msg: m.id })
+                }
+                Tool::CopyToon => {
+                    glyph(icon::COPY);
+                    ("Copy message (TOON)", UiAction::QuickCopyToon { channel: m.channel_id, msg: m.id })
+                }
+                Tool::WordReact => {
+                    let c = if r.hovered() { Color32::from_rgb(252, 211, 77) } else { t.interactive_normal };
+                    ui.painter().text(cell.center(), Align2::CENTER_CENTER, "A+", FontId::proportional(13.0), c);
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    (
+                        "Word React (Click to type · Shift+Click to instant react)",
+                        UiAction::WordReact { channel: m.channel_id, msg: m.id, pos: cell.center_top(), instant: shift },
+                    )
                 }
                 Tool::More => {
                     glyph(icon::MORE);
@@ -2865,29 +2932,46 @@ impl RustCord {
         let mentions_me = me.is_some_and(|me| m.mentions.iter().any(|u| u.id == me))
             || m.mention_everyone
             || my_roles.is_some_and(|r| m.mention_roles.iter().any(|id| r.contains(id)));
-        // Rencord's MessageSelect: a circle beside the message while Ctrl +
-        // Shift is held (and on the checked ones after), the row one big button.
+        // Multi-select checkbox (DiscordExporter hover checkbox + Rencord MessageSelect Ctrl+Shift)
+        let exporter_on = self.rencord.enabled(rencord::plugins::discord_hacker::EXPORTER_ID).is_some();
+        let has_any_picked = self.picked_msgs.0 == m.channel_id && !self.picked_msgs.1.is_empty();
         let picked = self.picked_msgs.0 == m.channel_id && self.picked_msgs.1.contains(&m.id);
+        let shift_held = ui.input(|i| i.modifiers.shift);
         if self.picking {
             // Added last, so it's above the row's own links, names and pictures.
             let pick = ui.interact(rect, egui::Id::new(("pick_msg", m.id)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
             if pick.clicked() {
-                actions.push(UiAction::PickMessage { channel: m.channel_id, msg: m.id });
+                actions.push(UiAction::PickMessage { channel: m.channel_id, msg: m.id, shift: shift_held });
             }
         }
-        if self.picking || picked {
-            // On the first line; on a message taller than the view, it stays
-            // in sight while the message does.
-            let first = top + if grouped { 13.0 } else { 29.0 };
-            let y = first.max(ui.clip_rect().top() + 16.0).min((rect.bottom() - 13.0).max(first));
-            let c = pos2(rect.right() - 28.0, y);
+        let show_circle = self.picking || picked || (exporter_on && (hovered || has_any_picked));
+        if show_circle {
+            // Top-left gutter (matches our extension's clean non-overlapping placement)
+            let first = top + if grouped { 12.0 } else { 22.0 };
+            let y = first.max(ui.clip_rect().top() + 14.0).min((rect.bottom() - 12.0).max(first));
+            let c = pos2(rect.left() + 12.0, y);
+            let hit = Rect::from_center_size(c, vec2(22.0, 22.0));
+            let cb_resp = ui
+                .interact(hit, egui::Id::new(("dce_pick_cb", m.id)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Select message (Shift+Click for range)");
+            if cb_resp.clicked() {
+                actions.push(UiAction::PickMessage { channel: m.channel_id, msg: m.id, shift: shift_held });
+            }
             if picked {
-                ui.painter().circle_filled(c, 10.0, t.accent);
-                let tick = vec![c + vec2(-4.5, 0.5), c + vec2(-1.5, 3.5), c + vec2(4.5, -3.0)];
+                ui.painter().circle_filled(c, 9.5, t.accent);
+                ui.painter().circle_stroke(c, 9.5, Stroke::new(1.0, Color32::from_rgba_unmultiplied(210, 232, 255, 200)));
+                let tick = vec![c + vec2(-4.0, 0.5), c + vec2(-1.2, 3.2), c + vec2(4.2, -3.0)];
                 ui.painter().add(Shape::line(tick, Stroke::new(2.0_f32, Color32::WHITE)));
             } else {
-                let ring = if hovered { t.header_primary } else { t.interactive_muted };
-                ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, ring));
+                let alpha = if hovered || cb_resp.hovered() || self.picking { 190 } else { 95 };
+                let fill_c = if cb_resp.hovered() {
+                    Color32::from_rgba_unmultiplied(125, 168, 255, 85)
+                } else {
+                    Color32::from_rgba_unmultiplied(20, 24, 38, 130)
+                };
+                ui.painter().circle_filled(c, 9.0, fill_c);
+                ui.painter().circle_stroke(c, 9.0, Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(255, 255, 255, alpha)));
             }
         }
         let mut fill = Color32::TRANSPARENT;
@@ -2919,8 +3003,7 @@ impl RustCord {
             }
             // Painted + interacted by hand: `ui.put` would move the layout
             // cursor back up and make the following messages overlap.
-            // (Not while picking messages: it would sit on the circle.)
-            if !self.picking && !picked {
+            if !self.picking {
                 self.hover_toolbar_ui(ui, m, rect, me, actions);
             }
             // (Not when the author's name / avatar took it for the member menu.)
@@ -3584,7 +3667,25 @@ impl RustCord {
         actions: &mut Vec<UiAction>,
     ) {
         let t = &self.theme;
-        let row = ui.horizontal_wrapped(|ui| {
+        let rtl_arabic = self.rencord.enabled(rencord::plugins::discord_hacker::ARABIC_RTL_ID).is_some()
+            && {
+                let mut plain = String::new();
+                for inline in inlines {
+                    if let Inline::Text(txt, st) = inline {
+                        if !st.code {
+                            plain.push_str(txt);
+                            plain.push(' ');
+                        }
+                    }
+                }
+                rencord::plugins::discord_hacker::is_arabic_message_text(&plain)
+            };
+        let row_layout = if rtl_arabic {
+            Layout::right_to_left(Align::Center).with_main_wrap(true)
+        } else {
+            Layout::left_to_right(Align::Center).with_main_wrap(true)
+        };
+        let row = ui.with_layout(row_layout, |ui| {
             // Lines 22 px apart at Discord's 16 px (its 1.375 line height).
             ui.spacing_mut().item_spacing = vec2(0.0, if lh.is_some() { 0.0 } else if size >= text_px() { 3.0 } else { 2.0 });
             for inline in inlines {

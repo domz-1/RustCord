@@ -206,6 +206,8 @@ pub struct ForwardState {
     pub share: Option<String>,
     pub channel: Id,
     pub msg: Id,
+    /// Ordered list of messages to forward (supports multi-select batch forwarding).
+    pub msgs: Vec<Id>,
     pub search: String,
     pub note: String,
     pub target: Option<Id>,
@@ -1067,12 +1069,44 @@ impl RustCord {
     // ---- message actions --------------------------------------------------
 
     pub fn start_forward(&mut self, channel: Id, msg: Id) {
-        self.forward = Some(ForwardState { share: None, channel, msg, search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState {
+            share: None,
+            channel,
+            msg,
+            msgs: vec![msg],
+            search: String::new(),
+            note: String::new(),
+            target: None,
+        });
+    }
+
+    /// Forward multiple selected messages chronologically through the native Forward dialog.
+    pub fn start_multi_forward(&mut self, channel: Id, mut msgs: Vec<Id>) {
+        msgs.sort();
+        msgs.dedup();
+        let Some(&first) = msgs.first() else { return };
+        self.forward = Some(ForwardState {
+            share: None,
+            channel,
+            msg: first,
+            msgs,
+            search: String::new(),
+            note: String::new(),
+            target: None,
+        });
     }
 
     /// "Share Profile": pick where their profile link goes.
     pub fn start_share(&mut self, link: String) {
-        self.forward = Some(ForwardState { share: Some(link), channel: Id(0), msg: Id(0), search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState {
+            share: Some(link),
+            channel: Id(0),
+            msg: Id(0),
+            msgs: Vec::new(),
+            search: String::new(),
+            note: String::new(),
+            target: None,
+        });
     }
 
     pub fn send_forward(&mut self) {
@@ -1088,23 +1122,40 @@ impl RustCord {
                 .unwrap_or(0);
             Id(Id::from_timestamp_ms(ms).0 | n).to_string()
         };
-        let message = match &f.share {
-            Some(text) => OutgoingMessage { channel_id: target, content: text.clone(), nonce: nonce(), ..Default::default() },
-            None => OutgoingMessage {
-                channel_id: target,
-                nonce: nonce(),
-                message_reference: Some(MessageReference { kind: 1, message_id: f.msg, channel_id: f.channel, guild_id }),
-                ..Default::default()
-            },
+        let count = if let Some(text) = &f.share {
+            let message = OutgoingMessage { channel_id: target, content: text.clone(), nonce: nonce(), ..Default::default() };
+            self.backend.send(Command::Send(message));
+            1
+        } else {
+            let ids = if f.msgs.is_empty() { vec![f.msg] } else { f.msgs.clone() };
+            let n = ids.len();
+            for mid in ids {
+                let message = OutgoingMessage {
+                    channel_id: target,
+                    nonce: nonce(),
+                    message_reference: Some(MessageReference { kind: 1, message_id: mid, channel_id: f.channel, guild_id }),
+                    ..Default::default()
+                };
+                self.backend.send(Command::Send(message));
+            }
+            if n > 1 && self.picked_msgs.0 == f.channel {
+                self.picked_msgs.1.clear();
+                self.last_picked_msg = None;
+            }
+            n
         };
-        self.backend.send(Command::Send(message));
         if !f.note.trim().is_empty() {
             let mut note = OutgoingMessage { channel_id: target, content: f.note.trim().to_string(), nonce: nonce(), ..Default::default() };
             if self.rencord.before_send(&mut note) {
                 self.backend.send(Command::Send(note));
             }
         }
-        self.toast(format!("Forwarded to {}", self.destination_name(target)), false);
+        let dest = self.destination_name(target);
+        if count > 1 {
+            self.toast(format!("Forwarded {count} messages to {dest}"), false);
+        } else {
+            self.toast(format!("Forwarded to {dest}"), false);
+        }
     }
 
     pub fn destination_name(&self, channel: Id) -> String {

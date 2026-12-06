@@ -37,6 +37,8 @@ pub enum Command {
     Delete { channel: Id, id: Id },
     Typing(Id),
     React { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool },
+    /// Sequentially add multiple Unicode emoji reactions (Word React) with Discord-safe pacing.
+    ReactBatch { channel: Id, msg: Id, emojis: Vec<String> },
     Pin { channel: Id, msg: Id, pinned: bool },
     FetchProfile { user: Id, guild: Option<Id> },
     OpenDm(Id),
@@ -1664,6 +1666,29 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     if let Err(e) = http.react(channel, msg, &emoji, add).await {
                         em.emit(Event::Error(format!("Couldn't update reaction: {e:#}")));
+                    }
+                });
+            }
+            Command::ReactBatch { channel, msg, emojis } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    for (idx, raw) in emojis.into_iter().enumerate() {
+                        if idx > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(340)).await;
+                        }
+                        let primary = ReactionEmoji::unicode(&raw);
+                        if let Err(err) = http.react(channel, msg, &primary, true).await {
+                            // Retry once without variation selector U+FE0F if present
+                            if raw.contains('\u{FE0F}') {
+                                let stripped = raw.replace('\u{FE0F}', "");
+                                let fallback = ReactionEmoji::unicode(&stripped);
+                                if http.react(channel, msg, &fallback, true).await.is_ok() {
+                                    continue;
+                                }
+                            }
+                            em.emit(Event::Error(format!("Word React failed on {raw}: {err:#}")));
+                            break;
+                        }
                     }
                 });
             }
