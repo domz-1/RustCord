@@ -330,7 +330,13 @@ impl State {
 
             WindowEvent::Ime(ime) => {
                 if cfg!(target_os = "linux") {
-                    // We ignore IME events on linux, because of https://github.com/emilk/egui/issues/5008
+                    // On Linux XWayland/IBus, non-Latin layouts (e.g. Arabic) may arrive via
+                    // Ime::Commit; emit them as Event::Text while skipping Preedit (#5008).
+                    if let winit::event::Ime::Commit(text) = ime {
+                        if !text.is_empty() && text.chars().all(is_printable_char) {
+                            self.egui_input.events.push(egui::Event::Text(text.clone()));
+                        }
+                    }
                 } else {
                     // on Mac even Cmd-C is pressed during ime, a `c` is pushed to Preedit.
                     // So no need to check is_mac_cmd.
@@ -785,7 +791,16 @@ impl State {
             });
         }
 
-        if let Some(text) = &text {
+        let fallback_char = match &event.logical_key {
+            winit::keyboard::Key::Character(ch) => Some(ch.as_str()),
+            _ => None,
+        };
+        let typed_text = text
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(fallback_char);
+
+        if let Some(text) = typed_text {
             // Make sure there is text, and that it is not control characters
             // (e.g. delete is sent as "\u{f728}" on macOS).
             if !text.is_empty() && text.chars().all(is_printable_char) {
