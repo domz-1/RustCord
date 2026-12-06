@@ -394,6 +394,7 @@ impl RustCord {
         let mut toggle_members: Option<bool> = None;
         let mut toggle_rtl: Option<bool> = None;
         let mut word_changed: Option<String> = None;
+        let mut zoom_delta: f32 = 0.0;
 
         // Expanded Liquid Glass Panel (visible ONLY while hovered/focused)
         if self.hacker_dock.open {
@@ -553,6 +554,45 @@ impl RustCord {
                         toggle_members = glass_toggle_row(ui, "Hide members & activity", hide_members);
                         toggle_rtl = glass_toggle_row(ui, "Arabic RTL", rtl_arabic);
 
+                        // Quick Zoom control (- / 125% / +)
+                        Frame::none()
+                            .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 14))
+                            .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 30)))
+                            .rounding(Rounding::same(10.0))
+                            .inner_margin(Margin::symmetric(10.0, 4.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Zoom")
+                                            .size(11.5)
+                                            .color(Color32::from_rgba_unmultiplied(255, 255, 255, 224)),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let plus = ui.add(
+                                            Button::new(RichText::new("+").size(12.0).color(Color32::WHITE))
+                                                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 24))
+                                                .rounding(Rounding::same(6.0))
+                                                .min_size(vec2(22.0, 20.0)),
+                                        );
+                                        if plus.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            zoom_delta = 0.1;
+                                        }
+                                        let pct = format!("{}%", (self.prefs.zoom * 100.0).round() as i32);
+                                        ui.label(RichText::new(pct).size(11.0).color(Color32::from_rgb(200, 220, 255)));
+                                        let minus = ui.add(
+                                            Button::new(RichText::new("-").size(12.0).color(Color32::WHITE))
+                                                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 24))
+                                                .rounding(Rounding::same(6.0))
+                                                .min_size(vec2(22.0, 20.0)),
+                                        );
+                                        if minus.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            zoom_delta = -0.1;
+                                        }
+                                    });
+                                });
+                            });
+
                         ui.add_space(1.0);
                         let hint = if selected_count > 0 {
                             format!("{selected_count} selected · Ctrl+C for TOON")
@@ -661,6 +701,12 @@ impl RustCord {
         if let Some(v) = toggle_rtl {
             self.rencord.set_enabled_by_id(ARABIC_RTL_ID, v);
             self.toast(if v { "Arabic RTL enabled" } else { "Arabic RTL disabled" }, false);
+        }
+        if zoom_delta.abs() > 0.01 {
+            let next = crate::ui::shortcuts::zoom_step(self.prefs.zoom, zoom_delta);
+            self.prefs.zoom = next;
+            crate::features::apply_zoom(ctx, next);
+            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
         }
     }
 }
